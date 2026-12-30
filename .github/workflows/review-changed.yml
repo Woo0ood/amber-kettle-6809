@@ -1,0 +1,8 @@
+name: Review changed
+on: pull_request_review
+permissions: {}
+jobs:
+  nothing:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$GITHUB_SHA"

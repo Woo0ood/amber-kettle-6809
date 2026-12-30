@@ -1,0 +1,67 @@
+name: Rules
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+  workflow_run:
+    workflows: [Review changed]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      commit: { required: true }
+permissions: {}
+concurrency:
+  group: rules-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.commit }}
+  cancel-in-progress: true
+env:
+  HEAD: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.commit }}
+  GH_TOKEN: ${{ github.token }}
+  R: ${{ github.repository }}
+jobs:
+  begin:
+    runs-on: ubuntu-latest
+    permissions: { statuses: write, pull-requests: read }
+    outputs:
+      facts: ${{ steps.facts.outputs.facts }}
+    steps:
+      - run: gh api "repos/$R/statuses/$HEAD" -f state=pending -f context=rules -f description="run $GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --silent
+      - id: facts
+        run: |
+          pulls=$(gh api "repos/$R/pulls?state=open&per_page=100" --jq "[.[]|select(.head.sha==\"$HEAD\")|{n:.number,labels:[.labels[].name]}]")
+          echo "$pulls"
+          for n in $(jq '.[].n' <<<"$pulls"); do gh api "repos/$R/pulls/$n/reviews" --jq '.[]|[.user.id,.state,.commit_id]|@csv'; done > reviews
+          cat reviews
+          echo "facts=$( (echo "$pulls"; cat reviews) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+  check:
+    needs: begin
+    runs-on: ubuntu-latest
+    permissions: { contents: read }
+    outputs:
+      result: ${{ steps.look.outputs.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: look
+        run: |
+          git fetch --quiet --depth=1 origin "$HEAD"
+          sleep "$(git show FETCH_HEAD:things/wait.txt 2>/dev/null | grep -E '^[0-9]+$' || echo 1)"
+          if git cat-file -e FETCH_HEAD:things/bad.txt 2>/dev/null; then r=failure; else r=success; fi
+          echo "result=$r" >> "$GITHUB_OUTPUT"
+  report:
+    needs: [begin, check]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions: { statuses: write, pull-requests: read }
+    steps:
+      - env:
+          BEFORE: ${{ needs.begin.outputs.facts }}
+          RESULT: ${{ needs.check.outputs.result || 'failure' }}
+        run: |
+          latest=$(gh api "repos/$R/commits/$HEAD/statuses" --jq '[.[]|select(.context=="rules")][0]|[.state,.description]|@tsv')
+          want=$(printf 'pending\trun %s.%s' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT")
+          if [ "$latest" != "$want" ]; then echo "not mine any more: $latest"; exit 0; fi
+          pulls=$(gh api "repos/$R/pulls?state=open&per_page=100" --jq "[.[]|select(.head.sha==\"$HEAD\")|{n:.number,labels:[.labels[].name]}]")
+          for n in $(jq '.[].n' <<<"$pulls"); do gh api "repos/$R/pulls/$n/reviews" --jq '.[]|[.user.id,.state,.commit_id]|@csv'; done > reviews
+          now=$( (echo "$pulls"; cat reviews) | sha256sum | cut -c1-16)
+          [ "$now" = "$BEFORE" ] || { echo "facts changed"; RESULT=failure; }
+          [ "$(jq length <<<"$pulls")" = 1 ] || { echo "not exactly one pull request"; RESULT=failure; }
+          gh api "repos/$R/statuses/$HEAD" -f state="$RESULT" -f context=rules -f description="run $GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT" --silent
