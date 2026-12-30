@@ -1,19 +1,17 @@
 name: Rules
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   workflow_run:
-    workflows: [Review changed]
+    workflows: [Pull request changed, Review changed]
     types: [completed]
   workflow_dispatch:
     inputs:
       commit: { required: true }
 permissions: {}
 concurrency:
-  group: rules-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.commit }}
+  group: rules-${{ github.event.workflow_run.head_sha || inputs.commit }}
   cancel-in-progress: true
 env:
-  HEAD: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.commit }}
+  HEAD: ${{ github.event.workflow_run.head_sha || inputs.commit }}
   GH_TOKEN: ${{ github.token }}
   R: ${{ github.repository }}
 jobs:
